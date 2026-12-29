@@ -31,20 +31,11 @@ envVars:
   PYTHONPATH: /etc/mcpgw
   MCP_TOOL_PREFIX_SEPARATOR: _
   MCPGW_AUDIENCE: mcp-gw
-  MCPGW_JWKS_TOKEN_FILE: /var/run/mcpgw-jwks/token
   MCPGW_OPA_URL: http://127.0.0.1:8181/v1/data/opa/authz/result
   MCPGW_ISSUERS: >-
-    {"https://k8s.management.linuxdweller.com/agents-dev/agents-dev-cluster":"https://k8s.management.linuxdweller.com/agents-dev/agents-dev-cluster/openid/v1/jwks",
-    "https://k8s.management.linuxdweller.com/agents-prd/agents-prd-cluster":"https://k8s.management.linuxdweller.com/agents-prd/agents-prd-cluster/openid/v1/jwks"}
+    {"https://auth.example.com":"https://auth.example.com/.well-known/jwks.json"}
 
 volumes:
-  - name: jwks-token
-    projected:
-      sources:
-        - serviceAccountToken:
-            audience: https://k8s.management.linuxdweller.com/ops-prd/ops-cluster
-            expirationSeconds: 3600
-            path: token
   - name: mcpgw-auth
     configMap:
       name: litellm-mcpgw-auth
@@ -58,9 +49,6 @@ volumes:
 volumeMounts:
   - name: mcpgw-auth
     mountPath: /etc/mcpgw
-    readOnly: true
-  - name: jwks-token
-    mountPath: /var/run/mcpgw-jwks
     readOnly: true
 
 extraContainers:

@@ -23,10 +23,5 @@ case "$cmd" in
     kc -n "$gw" set env deploy/"$gw" -c opa OPA_GRPC_ADDR=:9191 >/dev/null
     kc -n "$gw" rollout status deploy/"$gw" --timeout=180s >/dev/null
     ;;
-  clusters)
-    cm=$(kc -n "$gw" get cm -l mcp-gw/config=gateway -o jsonpath='{.items[0].metadata.name}')
-    CLUSTERS="$*" PROFILE=kind "$root/agentgateway/render.sh" > "${TMPDIR:-/tmp}/agw-config-ctl.yaml"
-    kc -n "$gw" create configmap "$cm" --from-file=config.yaml="${TMPDIR:-/tmp}/agw-config-ctl.yaml" --dry-run=client -o yaml | kc label --local -f - mcp-gw/config=gateway -o yaml | kc apply -f - >/dev/null
-    ;;
   *) echo "unknown command $cmd" >&2; exit 1 ;;
 esac

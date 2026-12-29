@@ -47,30 +47,26 @@ packages:
     - grafana-read
 
 bindings:
-- name: smoke-dev
+- name: smoke
   match:
-    cluster: agents-dev
     namespace: evals
     agent: smoke
   packages:
   - observer
-- name: eval-agent-dev
+- name: eval-agent
   match:
-    cluster: agents-dev
     namespace: evals
     agent: eval-agent
   packages:
   - k8s-read
-- name: gitops-reviewer-prd
+- name: gitops-reviewer
   match:
-    cluster: agents-prd
     namespace: reviewers
     agent: gitops-reviewer
   packages:
   - grafana-read
-- name: cluster-admin-dev
+- name: cluster-admin
   match:
-    cluster: agents-dev
     namespace: cluster-admin
     agent: cluster-admin
   packages:

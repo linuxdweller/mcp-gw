@@ -7,7 +7,7 @@ Two candidate proxies front the same two upstream MCP servers (Kubernetes and Gr
 | Namespace | `telemetry-system` | `litellm` |
 | Public host | `mcp-agw.ops.linuxdweller.com` | `mcp-litellm.ops.linuxdweller.com` (`/mcp`) |
 | Deployed from | Kustomize (`agentgateway/ops`) | Helm chart `litellm-helm` 1.110.4 + raw manifests (`litellm/ops/manifests`) |
-| JWT verification | agentgateway `jwtAuth` (strict), JWKS files from a sidecar | `custom_auth.py` (PyJWT + `PyJWKClient`) |
+| JWT verification | agentgateway `jwtAuth` (strict), JWKS fetched from the auth server URL | `custom_auth.py` (PyJWT + `PyJWKClient`) |
 | Policy enforcement | ext_authz gRPC to OPA, then `mcpAuthorization` CEL rule on `x-allowed-tools` | `custom_auth` calls OPA over HTTP, builds per-request `object_permission` |
 | State | none | Postgres StatefulSet |
 
@@ -22,7 +22,7 @@ sequenceDiagram
     participant O as OPA
     participant U as Upstream MCP<br/>(k8s / grafana)
 
-    A->>E: MCP request + Bearer SA token<br/>(aud=mcp-gw, iss=agents-dev|agents-prd)
+    A->>E: MCP request + Bearer SA token<br/>(aud=mcp-gw, iss=auth server)
     E->>P: HTTPRoute forward
     P->>P: verify signature, iss, aud, exp via JWKS
     P->>O: claims (envoy jwt_authn metadata shape)
@@ -36,23 +36,21 @@ sequenceDiagram
 
 ## Policy model (shared)
 
-Source of truth is `opa/authz.rego` and `opa/packages.yaml`. Both proxies ship copies of it to an OPA sidecar that loads it as a bundle.
+Source of truth is `opa/authz.rego` and `opa/packages.yaml`. Both proxies ship copies of it to an OPA sidecar. agentgateway mounts it as a directory that OPA loads from disk; LiteLLM serves it to OPA as a bundle.
 
 ```mermaid
 flowchart LR
     subgraph claims["JWT claims"]
-        iss["iss -> cluster<br/>(agents-dev, agents-prd)"]
         ns["kubernetes.io/namespace"]
         sa["kubernetes.io/serviceaccount/name<br/>strip agent- -> agent"]
     end
 
-    iss --> ident
     ns --> ident
     sa --> ident
-    ident["identity<br/>{cluster, namespace, agent, sub, iss}"]
+    ident["identity<br/>{namespace, agent, sub, iss}"]
 
     subgraph data["packages.yaml (OPA data.yaml)"]
-        bindings["bindings[]<br/>match: cluster / namespace / agent<br/>packages: [...]"]
+        bindings["bindings[]<br/>match: namespace / agent<br/>packages: [...]"]
         packages["packages{}<br/>tools: [server/tool]<br/>includes: [package]"]
     end
 
@@ -82,18 +80,18 @@ flowchart TD
 
 Bindings:
 
-| Binding | cluster | namespace | agent | packages |
-|---|---|---|---|---|
-| `smoke-dev` | agents-dev | evals | smoke | observer |
-| `eval-agent-dev` | agents-dev | evals | eval-agent | k8s-read |
-| `gitops-reviewer-prd` | agents-prd | reviewers | gitops-reviewer | grafana-read |
-| `cluster-admin-dev` | agents-dev | cluster-admin | cluster-admin | k8s-admin |
+| Binding | namespace | agent | packages |
+|---|---|---|---|
+| `smoke` | evals | smoke | observer |
+| `eval-agent` | evals | eval-agent | k8s-read |
+| `gitops-reviewer` | reviewers | gitops-reviewer | grafana-read |
+| `cluster-admin` | cluster-admin | cluster-admin | k8s-admin |
 
-Tests live in `opa/authz_test.rego`; the bundle servers exclude `*_test.rego`.
+Tests live in `opa/authz_test.rego`; the policy ConfigMaps exclude `*_test.rego`.
 
 ## agentgateway
 
-Single Deployment (1 replica, `Recreate`) with one init container and four containers sharing a pod network, so everything talks over `localhost`.
+Single Deployment (1 replica, `Recreate`) with two containers sharing a pod network, so everything talks over `localhost`.
 
 ```mermaid
 flowchart TB
@@ -112,19 +110,12 @@ flowchart TB
 
         subgraph pod["Pod agentgateway (runAsNonRoot 65532, RO rootfs, drop ALL)"]
             direction TB
-            init["initContainer jwks-init<br/>sidecar.py ONCE=1<br/>python:3.13-alpine"]
             agw["agentgateway v1.8.1<br/>:3000 MCP, :15020 metrics, :15021 ready<br/>jwtAuth strict, extAuthz, mcpAuthorization"]
             opa["opa 1.23.3-envoy<br/>gRPC ext_authz :9191<br/>API :8181, diag :8282"]
-            bundle["opa-bundle<br/>server.py :8080<br/>serves /bundle.tar.gz (ETag)"]
-            jwks["jwks-sidecar<br/>sidecar.py, every 300s"]
-
-            jwksvol[("emptyDir jwks<br/>agents-dev.json<br/>agents-prd.json")]
-            seal[("projected SA token<br/>aud: ops-cluster URL, 1h")]
         end
 
         cmcfg[/"ConfigMap agentgateway-config<br/>config.yaml"/]
         cmpol[/"ConfigMap agentgateway-policy<br/>authz.rego, packages.yaml"/]
-        cmscr[/"ConfigMap agentgateway-scripts<br/>sidecar.py, server.py"/]
         sk[/"ExternalSecret + Password generator<br/>agentgateway-session-key"/]
         gtok[/"Secret grafana-mcp-server-token"/]
     end
@@ -134,48 +125,31 @@ flowchart TB
     pod -.runs as.-> sa
 
     cmcfg --> agw
-    cmpol --> bundle
-    cmscr --> init
-    cmscr --> jwks
-    cmscr --> bundle
+    cmpol -->|"mounted at /policy"| opa
     sk -->|SESSION_KEY| agw
     gtok -->|/secrets/grafana-token| agw
 
-    seal --> init
-    seal --> jwks
-    init -->|writes| jwksvol
-    jwks -->|refreshes| jwksvol
-    jwksvol -->|jwks file| agw
-
     agw -->|ext_authz gRPC localhost:9191| opa
-    opa -->|poll 2-5s http://localhost:8080| bundle
 
     agw -->|"mcp (streamable HTTP)<br/>target k8s"| k8s["kubernetes-mcp-server<br/>ns kubernetes-mcp-server :8080/mcp"]
     agw -->|"sse + Bearer token<br/>target grafana"| graf["grafana-mcp<br/>ns telemetry-system :8000/sse"]
 
-    jwks -->|"GET /openid/v1/jwks<br/>Bearer projected token"| mgmt["management cluster proxy<br/>k8s.management.linuxdweller.com"]
-    init --> mgmt
-    mgmt --> clusterapi["agents-dev / agents-prd<br/>API servers"]
+    agw -->|"GET /.well-known/jwks.json"| auth["auth server"]
 ```
 
 Containers:
 
 | Container | Image | Role |
 |---|---|---|
-| `jwks-init` (init) | `python:3.13-alpine` | One-shot fetch of both clusters' JWKS so the gateway starts with keys |
 | `agentgateway` | `agentgateway:v1.8.1` | MCP proxy on `:3000`, prefix mode `always` (tools exposed as `k8s/...`, `grafana/...`) |
-| `opa` | `opa:1.23.3-envoy` | Envoy ext_authz gRPC plugin on `:9191`, path `opa/authz/result`; ready only after bundle loads (`/health?bundles`) |
-| `opa-bundle` | `python:3.13-alpine` | Builds a tar.gz from the policy ConfigMap (`*.rego`, `packages.yaml` renamed to `data.yaml`); ETag for 304 |
-| `jwks-sidecar` | `python:3.13-alpine` | Refreshes JWKS every 300s; keeps last good file or writes `{"keys": []}` on first failure |
+| `opa` | `opa:1.23.3-envoy` | Envoy ext_authz gRPC plugin on `:9191`, path `opa/authz/result`; loads `/policy/authz.rego` and `/policy/data.yaml` from disk with `--watch`; ready on `/health` |
 
 Gateway policy chain in `config.yaml` (rendered from `config.yaml.tmpl` by `render.sh`, `PROFILE=ops|kind`):
 
-1. `jwtAuth` strict, one provider per agent cluster (`issuer`, `audiences: [mcp-gw]`, `jwks` file).
+1. `jwtAuth` strict, one provider for the auth server (`issuer`, `audiences: [mcp-gw]`, `jwks` URL).
 2. `extAuthz` to `localhost:9191`, `failureMode: deny`; OPA returns `x-allowed-tools`.
 3. `mcpAuthorization` CEL: `x-allowed-tools` must contain `<target>/<tool>`.
 4. Per-target `backendAuth`: grafana gets `Authorization: Bearer` from `/secrets/grafana-token`. In the kind profile the k8s target gets `x-api-key` from `/secrets/k8s-api-key`.
-
-RBAC on the agent clusters (`agentgateway/jwks-discovery.yaml`): a ClusterRoleBinding on each agent cluster grants `system:service-account-issuer-discovery` to the gateway's SPIFFE identity, so the sidecar can read the JWKS.
 
 ## LiteLLM
 
@@ -202,7 +176,6 @@ flowchart TB
             llm["litellm v1.110.4<br/>MCP aggregator :4000<br/>custom_auth.user_api_key_auth<br/>PYTHONPATH=/etc/mcpgw"]
             opa["extra container opa 1.9.0<br/>API 127.0.0.1:8181<br/>bundle poll 2-5s"]
             bundle["extra container opa-bundle<br/>server.py :8080"]
-            jtok[("projected SA token<br/>aud: ops-cluster URL, 1h<br/>/var/run/mcpgw-jwks")]
         end
 
         subgraph cms["ConfigMaps (render-configmaps.sh --ops)"]
@@ -240,7 +213,6 @@ flowchart TB
     cmauth --> llm
     cmopa --> bundle
     cmb --> bundle
-    jtok --> llm
 
     llm -->|"POST /v1/data/opa/authz/result"| opa
     opa -->|poll| bundle
@@ -266,8 +238,7 @@ flowchart TB
     llm -->|"http, x-api-key<br/>server k8s"| k8s["mcp-k8s.ops.linuxdweller.com/mcp"]
     llm -->|"sse, bearer<br/>server grafana"| graf["mcp-grafana.ops.linuxdweller.com/sse"]
 
-    llm -->|"GET /openid/v1/jwks<br/>Bearer projected token (PyJWKClient)"| mgmt["management cluster proxy"]
-    mgmt --> clusterapi["agents-dev / agents-prd<br/>API servers"]
+    llm -->|"GET /.well-known/jwks.json<br/>(PyJWKClient)"| auth["auth server"]
 ```
 
 Sync ordering (Argo CD waves):
@@ -284,7 +255,7 @@ Per-request logic in `custom_auth.py`:
 1. Strip `Bearer`, read unverified `iss`, reject if not in `MCPGW_ISSUERS`.
 2. Fetch the signing key through `PyJWKClient` (5 min cache, Bearer projected token, falls back to last good keys), verify RS256, `aud=mcp-gw`, require `exp, iss, sub, aud`.
 3. POST claims to OPA wrapped in the Envoy `jwt_authn` metadata shape, so the same Rego works unchanged.
-4. Split `x-allowed-tools` into `{server: [tools]}` and return `UserAPIKeyAuth` with identity `agent@cluster` and an `object_permission` (`mcp_servers`, `mcp_tool_permissions`). LiteLLM enforces tool visibility from that.
+4. Split `x-allowed-tools` into `{server: [tools]}` and return `UserAPIKeyAuth` with identity `agent@namespace` and an `object_permission` (`mcp_servers`, `mcp_tool_permissions`). LiteLLM enforces tool visibility from that.
 5. Any failure raises a generic `unauthorized`.
 
 Other details:
@@ -293,7 +264,6 @@ Other details:
 - `migrationJob.enabled: false` in the chart; migrations run from the Sync-hook Job and the proxy runs with `DISABLE_SCHEMA_UPDATE=true`.
 - `podAnnotations.mcpgw/auth-hash` is a hash of `custom_auth.py` and `opa-bundle/server.py`, so a change rolls the pod. `render-configmaps.sh --check` runs in CI to catch drift.
 - Prometheus callback is enabled; the chart's own metrics server and ServiceMonitor are off in favour of `litellm/ops/manifests/servicemonitor.yaml`.
-- Agent-cluster RBAC (`litellm/clusters/litellm-jwks-discovery.yaml`) grants JWKS discovery to the SPIFFE identity of `ns/litellm/sa/litellm`.
 
 ## Side by side
 
@@ -303,11 +273,7 @@ flowchart LR
         direction TB
         a1["agentgateway<br/>(JWT verify + MCP proxy)"]
         a2["opa (ext_authz gRPC)"]
-        a3["opa-bundle"]
-        a4["jwks-sidecar + jwks-init"]
         a1 -- gRPC --> a2
-        a2 -- bundle --> a3
-        a4 -- jwks files --> a1
     end
 
     subgraph ll["litellm pod"]
@@ -329,7 +295,8 @@ flowchart LR
 
 Differences worth noting:
 
-- JWKS: agentgateway needs a sidecar and init container to materialise JWKS files, LiteLLM fetches them in-process.
+- JWKS: agentgateway fetches the JWKS URL itself, LiteLLM fetches it in-process through `PyJWKClient`.
+- Policy delivery: agentgateway mounts the policy ConfigMap into the OPA container, which loads the files from disk and watches them; LiteLLM runs an `opa-bundle` container that serves the policy to OPA over HTTP.
 - OPA image: agentgateway uses the `-envoy` build for the gRPC ext_authz plugin, LiteLLM uses the plain image and REST.
 - Upstream routing: agentgateway reaches the MCP servers by in-cluster service DNS, LiteLLM by the public `*.ops.linuxdweller.com` hostnames.
 - Upstream credentials: agentgateway mounts the Grafana token directly from a Secret in its own namespace; LiteLLM copies it with an External Secrets `SecretStore` and cross-namespace Role.
@@ -337,9 +304,9 @@ Differences worth noting:
 
 ## Kind testbed
 
-`hack/kind-up.sh` and `testbed/` run both gateways locally against mock MCP servers (`testbed/mock/mock_mcp.py`, services `mock-k8s` and `mock-grafana` in ns `testbed`) and a JWKS stub. `agentgateway/kind` patches the Deployment and Service, `litellm/kind` provides NodePorts and a plain Postgres, and `tests/` runs one suite parametrised by gateway URL (`hack/test.sh`).
+`hack/kind-up.sh` and `testbed/` run both gateways locally against mock MCP servers (`testbed/mock/mock_mcp.py`, services `mock-k8s` and `mock-grafana` in ns `testbed`) and a mock auth server. `agentgateway/kind` patches the Deployment and Service, `litellm/kind` provides NodePorts and a plain Postgres, and `tests/` runs one suite parametrised by gateway URL (`hack/test.sh`).
 
-The agent clusters are replaced by `testbed/genkeys.py` (RSA key under `testbed/jwks/`, gitignored) and the `jwks-stub` deployment, which serves `/<cluster>/<cluster>-cluster/openid/v1/jwks` for `agents-dev` and `agents-prd`. `tests/test_gateway.py` mints RS256 tokens locally with the same claim shape as Kubernetes service-account tokens, so the kind run needs no access to the agent clusters. `OPS=1` switches minting back to `kubectl create token` against the real clusters.
+The auth server is replaced by `testbed/auth-server/server.py`, a deliberately insecure mock that generates a random RSA key at startup, serves `/.well-known/jwks.json` and mints RS256 tokens with the same claim shape as Kubernetes ServiceAccount tokens from an unauthenticated `POST /token`. `tests/test_gateway.py` requests its tokens from it (port-forwarded to `localhost:18083`), so the kind run needs no real auth server.
 
 ## Repo map
 
@@ -347,14 +314,13 @@ The agent clusters are replaced by `testbed/genkeys.py` (RSA key under `testbed/
 agentgateway/
   config.yaml.tmpl, render.sh        gateway config template (kind|ops profile)
   ops/                               Kustomize for ops-prd (Deployment, Service, HTTPRoute, ServiceMonitor, session key)
-  ops/files/                         rendered config.yaml, copies of rego/packages, sidecar.py, server.py
+  ops/files/                         rendered config.yaml, copies of rego/packages
   kind/                              local patches
-  jwks-discovery.yaml                RBAC applied on the agent clusters
 litellm/
   values.yaml, ops/values-ops.yaml   Helm values (base, ops overrides)
   custom_auth.py, opa-bundle/        in-pod auth hook and bundle server
   ops/manifests/                     ConfigMaps, secrets, Postgres, migrations Job, HTTPRoute, ServiceMonitor, ESO access
   render-configmaps.sh               generates ConfigMaps and values-ops.yaml
-  kind/, clusters/                   local testbed, agent-cluster RBAC
+  kind/                              local testbed
 opa/                                 authz.rego, packages.yaml, authz_test.rego
 ```

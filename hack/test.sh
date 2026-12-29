@@ -12,10 +12,7 @@ opa_test() {
 }
 opa_test >"$logs/opa.log" 2>&1 &
 opa_pid=$!
-python3 "$root/testbed/genkeys.py" "$root/testbed/jwks"
 export TOKEN_CACHE="$logs/tokens.json"
-(cd "$root/tests" && python3 mint_tokens.py "$TOKEN_CACHE") >"$logs/mint.log" 2>&1 &
-mint_pid=$!
 
 "$root/hack/sync-ops.sh"
 git -C "$root" diff --quiet -- agentgateway/ops/files || echo "warning: agentgateway/ops/files differ from opa/ or the template, commit them" >&2
@@ -34,9 +31,13 @@ done
 
 kc -n testbed port-forward svc/mock-k8s 18081:8080 >/dev/null 2>&1 &
 kc -n testbed port-forward svc/mock-grafana 18082:8080 >/dev/null 2>&1 &
-for port in 18081 18082; do
+kc -n testbed port-forward svc/auth-server 18083:8080 >/dev/null 2>&1 &
+for port in 18081 18082 18083; do
   for _ in $(seq 30); do curl -sf "localhost:$port/healthz" >/dev/null && break; sleep 1; done
 done
+
+(cd "$root/tests" && python3 mint_tokens.py "$TOKEN_CACHE") >"$logs/mint.log" 2>&1 &
+mint_pid=$!
 
 rc=0
 i=0

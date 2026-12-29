@@ -3,10 +3,10 @@
 ## Repo layout
 
 ```
-agentgateway/   config template, JWKS sidecar, OPA container, Helm values
+agentgateway/   config template, OPA container, Helm values
 litellm/        config, custom auth hook, Helm values
 opa/            shared Rego: claims -> tool packages, packages.yaml, *_test.rego
-testbed/        kind config, mock k8s and grafana MCP servers, JWKS stub (serves /<cluster>/<cluster>-cluster/openid/v1/jwks for a generated key; tests mint their own tokens)
+testbed/        kind config, mock k8s and grafana MCP servers, mock auth server (random key, serves /.well-known/jwks.json, mints test tokens at POST /token)
 tests/          one suite, parametrised by gateway URL
 hack/           kind-up.sh, test.sh
 ```
@@ -27,7 +27,7 @@ it for the rest of the doc "MCP gateway".
 First revision features:
 
 1. Auth with the agent's Kubernetes ServiceAccount token (a JWT which contains claims for agent name).
-   The MCP gateway will query a list of JWKS endpoint it trusts JWTs signed by those keys.
+   The MCP gateway fetches the JWKS endpoint of the auth server and trusts JWTs signed by those keys.
 2. Expose all MCP server tools as a single list of tools. Would be nice if we can group the tools together based on preference / presets.
 3. The MCP tools and server proxied to a client are defined as tool packages. A tool package is a list of tools which the client is allowed. A tool package can contain another tool packge, just like AWS Role can subset another Role (want to steal the syntax if possible for role composition).
 4. The actual authz logic is derived from an OPA policy which is N-dimensional. It looks at the JWT claims and says whether or not an MCP tool from a given server is avilable to the client.

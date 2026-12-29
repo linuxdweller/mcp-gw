@@ -72,31 +72,27 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: jwks-stub
+  name: auth-server
   namespace: testbed
 spec:
   replicas: 1
-  selector: {matchLabels: {app: jwks-stub}}
+  selector: {matchLabels: {app: auth-server}}
   template:
-    metadata: {labels: {app: jwks-stub}}
+    metadata: {labels: {app: auth-server}}
     spec:
       containers:
-      - name: stub
+      - name: auth-server
         image: python:3.13-alpine
         imagePullPolicy: IfNotPresent
         command: [python, -u, /app/server.py]
         ports: [{containerPort: 8080}]
-        readinessProbe: {httpGet: {path: /healthz, port: 8080}}
-        volumeMounts:
-        - {name: jwks, mountPath: /jwks}
-        - {name: app, mountPath: /app}
-      volumes:
-      - {name: jwks, configMap: {name: jwks}}
-      - {name: app, configMap: {name: jwks-stub}}
+        readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 1}
+        volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: auth-server}}]
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: jwks-stub, namespace: testbed}
+metadata: {name: auth-server, namespace: testbed}
 spec:
-  selector: {app: jwks-stub}
+  selector: {app: auth-server}
   ports: [{port: 8080}]

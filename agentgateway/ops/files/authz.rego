@@ -12,9 +12,8 @@ claims := input.attributes.metadataContext.filterMetadata["envoy.filters.http.jw
 
 # METADATA
 # title: Caller identity
-# description: Cluster, namespace, agent and ServiceAccount derived from the token claims.
+# description: Namespace, agent and ServiceAccount derived from the token claims.
 identity := {
-	"cluster": cluster,
 	"namespace": object.get(claims, ["kubernetes.io", "namespace"], ""),
 	"agent": agent,
 	"serviceaccount": sa,
@@ -23,14 +22,7 @@ identity := {
 } if {
 	sa := object.get(claims, ["kubernetes.io", "serviceaccount", "name"], "")
 	agent := trim_prefix(sa, "agent-")
-	cluster := _cluster(object.get(claims, "iss", ""))
 }
-
-_cluster(iss) := c if {
-	parts := split(trim_suffix(iss, "/"), "/")
-	count(parts) >= 2
-	c := parts[count(parts) - 2]
-} else := ""
 
 _matches(m) if {
 	every k, v in m {

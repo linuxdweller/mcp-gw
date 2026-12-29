@@ -6,13 +6,6 @@ spec:
   template:
     spec:
       terminationGracePeriodSeconds: 1
-      initContainers:
-      - name: jwks-init
-        env:
-        - name: JWKS_SOURCES
-          value: agents-dev=http://jwks-stub.testbed:8080/agents-dev/agents-dev-cluster/openid/v1/jwks,agents-prd=http://jwks-stub.testbed:8080/agents-prd/agents-prd-cluster/openid/v1/jwks
-        - name: TOKEN_FILE
-          $patch: delete
       containers:
       - name: agentgateway
         env:
@@ -26,13 +19,6 @@ spec:
           periodSeconds: 1
         env:
         - {name: OPA_GRPC_ADDR, value: ":9191"}
-      - name: jwks-sidecar
-        env:
-        - name: JWKS_SOURCES
-          value: agents-dev=http://jwks-stub.testbed:8080/agents-dev/agents-dev-cluster/openid/v1/jwks,agents-prd=http://jwks-stub.testbed:8080/agents-prd/agents-prd-cluster/openid/v1/jwks
-        - name: TOKEN_FILE
-          $patch: delete
-        - {name: INTERVAL, value: "5"}
       volumes:
       - name: grafana-token
         secret:

@@ -26,7 +26,3 @@ configMapGenerator:
   files:
   - files/authz.rego
   - files/packages.yaml
-- name: agentgateway-scripts
-  files:
-  - files/sidecar.py
-  - files/server.py

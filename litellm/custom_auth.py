@@ -11,7 +11,6 @@ from litellm.proxy._types import LiteLLM_ObjectPermissionTable, UserAPIKeyAuth
 ISSUERS = json.loads(os.environ.get("MCPGW_ISSUERS", "{}"))
 AUDIENCE = os.environ.get("MCPGW_AUDIENCE", "mcp-gw")
 OPA_URL = os.environ.get("MCPGW_OPA_URL", "http://127.0.0.1:8181/v1/data/opa/authz/result")
-JWKS_TOKEN_FILE = os.environ.get("MCPGW_JWKS_TOKEN_FILE", "")
 JWKS_LIFESPAN = int(os.environ.get("MCPGW_JWKS_LIFESPAN", "300"))
 JWKS_TIMEOUT = int(os.environ.get("MCPGW_JWKS_TIMEOUT", "5"))
 OPA_TIMEOUT = float(os.environ.get("MCPGW_OPA_TIMEOUT", "3"))
@@ -19,18 +18,10 @@ OPA_TIMEOUT = float(os.environ.get("MCPGW_OPA_TIMEOUT", "3"))
 _clients = {}
 
 
-def _jwks_headers():
-    if not JWKS_TOKEN_FILE:
-        return {}
-    with open(JWKS_TOKEN_FILE) as f:
-        return {"Authorization": "Bearer " + f.read().strip()}
-
-
 class _Client(PyJWKClient):
     _last = None
 
     def fetch_data(self):
-        self.headers = _jwks_headers()
         try:
             self._last = super().fetch_data()
         except Exception:
@@ -97,13 +88,12 @@ async def user_api_key_auth(request, api_key):
         raise Exception("unauthorized") from e
     sa = claims.get("kubernetes.io", {}).get("serviceaccount", {}).get("name", "")
     ns = claims.get("kubernetes.io", {}).get("namespace", "")
-    cluster = claims["iss"].rstrip("/").split("/")[-2]
     agent = sa.removeprefix("agent-")
-    ident = f"{agent}@{cluster}"
+    ident = f"{agent}@{ns}"
     return UserAPIKeyAuth(
         api_key=ident,
         user_id=ident,
-        metadata={"cluster": cluster, "namespace": ns, "agent": agent, "packages": packages},
+        metadata={"namespace": ns, "agent": agent, "packages": packages},
         object_permission=LiteLLM_ObjectPermissionTable(
             object_permission_id="op-" + ident,
             mcp_servers=sorted(perms),

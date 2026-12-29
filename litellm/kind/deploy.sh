@@ -45,14 +45,7 @@ variant() {
   $k -n litellm get deploy litellm -o json | python3 "$root/hack/variant.py" litellm litellm "$name" 4000 http "$@" | $k apply -f - >/dev/null
 }
 
-issuers=$($k -n litellm get deploy litellm -o json | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-env = {e["name"]: e.get("value") for e in d["spec"]["template"]["spec"]["containers"][0]["env"]}
-iss = json.loads(env["MCPGW_ISSUERS"])
-print(json.dumps({k: v for k, v in iss.items() if "agents-dev" in k}))
-')
-variant restricted "litellm/MCPGW_ISSUERS=$issuers"
+variant restricted 'litellm/MCPGW_ISSUERS={"https://other-auth.example.com":"http://auth-server.testbed.svc:8080/.well-known/jwks.json"}'
 variant opadown "litellm/MCPGW_OPA_URL=http://127.0.0.1:9/v1/data/opa/authz/result"
 $k -n litellm get cm litellm-mcpgw-opa -o json | python3 "$root/hack/cmcopy.py" litellm-mcpgw-opa-reload | $k apply -f - >/dev/null
 variant reload "cm:litellm-mcpgw-opa=litellm-mcpgw-opa-reload"

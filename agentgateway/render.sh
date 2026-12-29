@@ -2,17 +2,10 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 profile=${PROFILE:-kind}
-clusters=${CLUSTERS:-"agents-dev agents-prd"}
-providers=""
-for c in $clusters; do
-  providers+="      - issuer: https://k8s.management.linuxdweller.com/${c}/${c}-cluster
-        audiences: [mcp-gw]
-        jwks: {file: /jwks/${c}.json}
-"
-done
-export JWT_PROVIDERS=${providers%$'\n'}
+issuer=${ISSUER:-https://auth.example.com}
 case $profile in
   kind)
+    jwks_url=http://auth-server.testbed:8080/.well-known/jwks.json
     export K8S_MCP_URL=http://mock-k8s.testbed:8080/mcp
     export GRAFANA_SSE_HOST=mock-grafana.testbed GRAFANA_SSE_PORT=8080 GRAFANA_SSE_PATH=/sse
     export K8S_POLICIES='    policies:
@@ -22,10 +15,15 @@ case $profile in
           location: {header: {name: x-api-key}}'
     ;;
   ops)
+    jwks_url=https://auth.example.com/.well-known/jwks.json
     export K8S_MCP_URL=http://kubernetes-mcp-server.kubernetes-mcp-server.svc:8080/mcp
     export GRAFANA_SSE_HOST=grafana-mcp.telemetry-system.svc GRAFANA_SSE_PORT=8000 GRAFANA_SSE_PATH=/sse
     export K8S_POLICIES=
     ;;
   *) echo "unknown profile $profile" >&2; exit 1 ;;
 esac
+providers="      - issuer: ${issuer}
+        audiences: [mcp-gw]
+        jwks: {url: ${jwks_url}}"
+export JWT_PROVIDERS=$providers
 envsubst '${JWT_PROVIDERS} ${K8S_MCP_URL} ${K8S_POLICIES} ${GRAFANA_SSE_HOST} ${GRAFANA_SSE_PORT} ${GRAFANA_SSE_PATH}' < "$here/config.yaml.tmpl" | sed '/^$/d'

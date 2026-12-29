@@ -5,13 +5,13 @@ set -euo pipefail
 "$root/hack/sync-ops.sh"
 kc create ns agentgateway --dry-run=client -o yaml | kc apply -f - >/dev/null
 PROFILE=kind "$root/agentgateway/render.sh" > "$root/agentgateway/kind/files/config.yaml"
-kc kustomize "$root/agentgateway/kind" | sed -e 's/min_delay_seconds=2/min_delay_seconds=1/' -e 's/max_delay_seconds=5/max_delay_seconds=1/' | kc apply -f - >/dev/null
+kc kustomize "$root/agentgateway/kind" | kc apply -f - >/dev/null
 kc -n agentgateway rollout status deploy/agentgateway --timeout=180s
 cm_name() { kc -n agentgateway get cm -l mcp-gw/config=$1 -o jsonpath='{.items[0].metadata.name}'; }
 policy=$(cm_name policy)
 config=$(cm_name gateway)
 kc -n agentgateway get cm "$policy" -o json | python3 "$root/hack/cmcopy.py" agentgateway-policy-reload mcp-gw/config=policy-reload | kc apply -f - >/dev/null
-CLUSTERS=agents-dev PROFILE=kind "$root/agentgateway/render.sh" > "${TMPDIR:-/tmp}/agw-config-restricted.yaml"
+ISSUER=https://other-auth.example.com PROFILE=kind "$root/agentgateway/render.sh" > "${TMPDIR:-/tmp}/agw-config-restricted.yaml"
 kc -n agentgateway create configmap agentgateway-config-restricted --from-file=config.yaml="${TMPDIR:-/tmp}/agw-config-restricted.yaml" --dry-run=client -o yaml | kc apply -f - >/dev/null
 variant() {
   local name=$1; shift

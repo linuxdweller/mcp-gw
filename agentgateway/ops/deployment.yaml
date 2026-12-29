@@ -22,25 +22,6 @@ spec:
         runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      initContainers:
-      - name: jwks-init
-        image: python:3.13-alpine
-        command: [python, -u, /scripts/sidecar.py]
-        env: &jwks-env
-        - name: JWKS_SOURCES
-          value: agents-dev=https://k8s.management.linuxdweller.com/agents-dev/agents-dev-cluster/openid/v1/jwks,agents-prd=https://k8s.management.linuxdweller.com/agents-prd/agents-prd-cluster/openid/v1/jwks
-        - name: TOKEN_FILE
-          value: /var/run/seal/token
-        - name: ONCE
-          value: "1"
-        volumeMounts: &jwks-mounts
-        - {name: jwks, mountPath: /jwks}
-        - {name: scripts, mountPath: /scripts, readOnly: true}
-        - {name: seal-token, mountPath: /var/run/seal, readOnly: true}
-        securityContext: &sc
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          capabilities: {drop: [ALL]}
       containers:
       - name: agentgateway
         image: cr.agentgateway.dev/agentgateway:v1.8.1
@@ -59,9 +40,11 @@ spec:
           limits: {memory: 256Mi}
         volumeMounts:
         - {name: config, mountPath: /config, readOnly: true}
-        - {name: jwks, mountPath: /jwks, readOnly: true}
         - {name: grafana-token, mountPath: /secrets, readOnly: true}
-        securityContext: *sc
+        securityContext: &sc
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
       - name: opa
         image: openpolicyagent/opa:1.23.3-envoy
         env:
@@ -69,64 +52,32 @@ spec:
         args:
         - run
         - --server
+        - --watch
         - --addr=localhost:8181
         - --diagnostic-addr=:8282
         - --set=plugins.envoy_ext_authz_grpc.addr=$(OPA_GRPC_ADDR)
         - --set=plugins.envoy_ext_authz_grpc.path=opa/authz/result
-        - --set=services.bundle.url=http://localhost:8080
-        - --set=bundles.mcpgw.resource=/bundle.tar.gz
-        - --set=bundles.mcpgw.polling.min_delay_seconds=2
-        - --set=bundles.mcpgw.polling.max_delay_seconds=5
+        - /policy/authz.rego
+        - /policy/data.yaml
         readinessProbe:
-          httpGet: {path: "/health?bundles", port: 8282}
+          httpGet: {path: /health, port: 8282}
         resources:
           requests: {cpu: 25m, memory: 64Mi}
           limits: {memory: 256Mi}
-        securityContext: *sc
-      - name: opa-bundle
-        image: python:3.13-alpine
-        command: [python, -u, /scripts/server.py]
-        env:
-        - {name: POLICY_DIR, value: /policy}
-        resources:
-          requests: {cpu: 10m, memory: 16Mi}
-          limits: {memory: 64Mi}
         volumeMounts:
         - {name: policy, mountPath: /policy, readOnly: true}
-        - {name: scripts, mountPath: /scripts, readOnly: true}
-        securityContext: *sc
-      - name: jwks-sidecar
-        image: python:3.13-alpine
-        command: [python, -u, /scripts/sidecar.py]
-        env:
-        - name: JWKS_SOURCES
-          value: agents-dev=https://k8s.management.linuxdweller.com/agents-dev/agents-dev-cluster/openid/v1/jwks,agents-prd=https://k8s.management.linuxdweller.com/agents-prd/agents-prd-cluster/openid/v1/jwks
-        - name: TOKEN_FILE
-          value: /var/run/seal/token
-        - {name: INTERVAL, value: "300"}
-        resources:
-          requests: {cpu: 10m, memory: 16Mi}
-          limits: {memory: 64Mi}
-        volumeMounts: *jwks-mounts
         securityContext: *sc
       volumes:
       - name: config
         configMap: {name: agentgateway-config}
       - name: policy
-        configMap: {name: agentgateway-policy}
-      - name: scripts
-        configMap: {name: agentgateway-scripts}
+        configMap:
+          name: agentgateway-policy
+          items:
+          - {key: authz.rego, path: authz.rego}
+          - {key: packages.yaml, path: data.yaml}
       - name: grafana-token
         secret:
           secretName: grafana-mcp-server-token
           items:
           - {key: token, path: grafana-token}
-      - name: jwks
-        emptyDir: {}
-      - name: seal-token
-        projected:
-          sources:
-          - serviceAccountToken:
-              path: token
-              audience: https://k8s.management.linuxdweller.com/ops-prd/ops-cluster
-              expirationSeconds: 3600

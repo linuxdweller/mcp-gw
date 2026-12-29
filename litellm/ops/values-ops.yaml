@@ -9,4 +9,4 @@ serviceAccount:
 envVars:
   DISABLE_SCHEMA_UPDATE: "true"
 podAnnotations:
-  mcpgw/auth-hash: "a17c62ca357a2c56"
+  mcpgw/auth-hash: "05d84571258706b6"

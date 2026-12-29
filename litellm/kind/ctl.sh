@@ -27,16 +27,5 @@ case "$cmd" in
     kc -n litellm set env deploy/litellm MCPGW_OPA_URL=http://127.0.0.1:8181/v1/data/opa/authz/result >/dev/null
     wait_rollout
     ;;
-  clusters)
-    issuers=$(python3 - "$@" <<'PY'
-import json, sys
-base = "https://k8s.management.linuxdweller.com"
-stub = "http://jwks-stub.testbed.svc:8080"
-print(json.dumps({"%s/%s/%s-cluster" % (base, c, c): "%s/%s/%s-cluster/openid/v1/jwks" % (stub, c, c) for c in sys.argv[1:]}, separators=(", ", ":")))
-PY
-)
-    kc -n litellm set env deploy/litellm MCPGW_ISSUERS="$issuers" >/dev/null
-    wait_rollout
-    ;;
   *) echo "unknown command $cmd" >&2; exit 1 ;;
 esac

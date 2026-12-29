@@ -9,11 +9,9 @@ envVars:
   LITELLM_LOCAL_MODEL_COST_MAP: "True"
   PYTHONPATH: /etc/mcpgw
   MCPGW_AUDIENCE: mcp-gw
-  MCPGW_JWKS_TOKEN_FILE: /var/run/mcpgw-jwks/token
   MCPGW_OPA_URL: http://127.0.0.1:8181/v1/data/opa/authz/result
   MCPGW_ISSUERS: >-
-    {"https://k8s.management.linuxdweller.com/agents-dev/agents-dev-cluster":"http://jwks-stub.testbed.svc:8080/agents-dev/agents-dev-cluster/openid/v1/jwks",
-    "https://k8s.management.linuxdweller.com/agents-prd/agents-prd-cluster":"http://jwks-stub.testbed.svc:8080/agents-prd/agents-prd-cluster/openid/v1/jwks"}
+    {"https://auth.example.com":"http://auth-server.testbed.svc:8080/.well-known/jwks.json"}
 
 proxy_config:
   mcp_servers:

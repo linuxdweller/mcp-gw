@@ -19,7 +19,7 @@ GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://localhost:13000/mcp")
 METRICS_URL = os.environ.get("METRICS_URL", "http://localhost:13020/metrics")
 MOCK_K8S = os.environ.get("MOCK_K8S_URL", "http://localhost:18081")
 MOCK_GRAFANA = os.environ.get("MOCK_GRAFANA_URL", "http://localhost:18082")
-GITOPS = os.environ.get("GITOPS_DIR", os.path.join(ROOT, "..", "clusters-gitops"))
+AUTH_URL = os.environ.get("AUTH_URL", "http://localhost:18083")
 KIND_KUBECONFIG = os.environ.get("MCPGW_KUBECONFIG", os.path.join(ROOT, ".kubeconfig"))
 K8S_KEY = "kind-k8s-api-key"
 GRAFANA_TOKEN = "kind-grafana-token"
@@ -33,40 +33,22 @@ K8S_READ = {"k8s_pods_list", "k8s_pods_get", "k8s_resources_list"}
 GRAFANA_READ = {"grafana_search_dashboards", "grafana_query_prometheus"}
 
 AGENTS = {
-    "smoke": {"cluster": "dev", "ns": "evals", "sa": "agent-smoke", "tools": K8S_READ | GRAFANA_READ},
-    "eval-agent": {"cluster": "dev", "ns": "evals", "sa": "agent-eval-agent", "tools": K8S_READ},
-    "cluster-admin": {"cluster": "dev", "ns": "cluster-admin", "sa": "agent-cluster-admin", "tools": K8S_READ | {"k8s_pods_delete"}},
-    "gitops-reviewer": {"cluster": "prd", "ns": "reviewers", "sa": "agent-gitops-reviewer", "tools": GRAFANA_READ},
+    "smoke": {"ns": "evals", "sa": "agent-smoke", "tools": K8S_READ | GRAFANA_READ},
+    "eval-agent": {"ns": "evals", "sa": "agent-eval-agent", "tools": K8S_READ},
+    "cluster-admin": {"ns": "cluster-admin", "sa": "agent-cluster-admin", "tools": K8S_READ | {"k8s_pods_delete"}},
+    "gitops-reviewer": {"ns": "reviewers", "sa": "agent-gitops-reviewer", "tools": GRAFANA_READ},
 }
 
 _tokens = {}
 
 
-def kubectl(*args):
-    return subprocess.check_output(["kubectl", *args], stderr=subprocess.DEVNULL).decode().strip()
-
-
-def mint(cluster, ns, sa, audience="mcp-gw", ttl=1800):
-    if os.environ.get("OPS") == "1":
-        return kubectl("--kubeconfig", os.path.join(GITOPS, "agents-%s.admin.conf" % cluster), "-n", ns,
-                       "create", "token", sa, "--audience", audience, "--duration", "%ds" % ttl)
-    import jwt
-    now = int(time.time())
-    claims = {
-        "iss": "https://k8s.management.linuxdweller.com/agents-%s/agents-%s-cluster" % (cluster, cluster),
-        "sub": "system:serviceaccount:%s:%s" % (ns, sa),
-        "aud": [audience],
-        "iat": now,
-        "nbf": now,
-        "exp": now + ttl,
-        "kubernetes.io": {"namespace": ns, "serviceaccount": {"name": sa, "uid": "00000000-0000-0000-0000-000000000000"}},
-    }
-    keys = os.path.join(ROOT, "testbed", "jwks")
-    with open(os.path.join(keys, "signing.pem")) as f:
-        pem = f.read()
-    with open(os.path.join(keys, "agents-%s.json" % cluster)) as f:
-        kid = json.load(f)["keys"][0]["kid"]
-    return jwt.encode(claims, pem, algorithm="RS256", headers={"kid": kid})
+def mint(ns, sa, audience="mcp-gw", ttl=1800, iss=None):
+    req = {"namespace": ns, "serviceaccount": sa, "audience": audience, "ttl": ttl}
+    if iss:
+        req["issuer"] = iss
+    r = urllib.request.Request(AUTH_URL + "/token", data=json.dumps(req).encode(), method="POST")
+    with urllib.request.urlopen(r, timeout=10) as resp:
+        return json.load(resp)["token"]
 
 
 def _cached_tokens():
@@ -84,7 +66,7 @@ def token(agent):
             _tokens[agent] = cached
         else:
             a = AGENTS[agent]
-            _tokens[agent] = mint(a["cluster"], a["ns"], a["sa"])
+            _tokens[agent] = mint(a["ns"], a["sa"])
     return _tokens[agent]
 
 
@@ -238,9 +220,10 @@ class Checks(Timed):
             ["kubectl", "--kubeconfig", KIND_KUBECONFIG, "-n", "testbed", "create", "token", "default", "--audience", "mcp-gw"], env=env).decode().strip()
         cases = {
             "none": None,
-            "wrong-audience": mint("dev", "evals", "agent-smoke", "other"),
-            "expired": mint("dev", "evals", "agent-smoke", ttl=-120),
+            "wrong-audience": mint("evals", "agent-smoke", "other"),
+            "expired": mint("evals", "agent-smoke", ttl=-120),
             "kind-sa-token": kind_tok,
+            "unknown-issuer": mint("evals", "agent-smoke", iss="https://other-auth.example.com"),
             "tampered-signature": ".".join([head, payload, flipped]),
             "garbage": "not-a-jwt",
         }
@@ -248,7 +231,7 @@ class Checks(Timed):
             with self.subTest(case=name):
                 self.assertIn(initialize_status(tok), (401, 403))
 
-    def test_6_both_clusters(self):
+    def test_6_other_namespaces(self):
         self.assertEqual(session("smoke").list_tools(), sorted(AGENTS["smoke"]["tools"]))
         self.assertEqual(session("gitops-reviewer").list_tools(), sorted(AGENTS["gitops-reviewer"]["tools"]))
 
@@ -314,20 +297,11 @@ class Disruptive(Timed):
         if not variant:
             self.assertEqual(reached("eval-agent", base["eval-agent"]), base["eval-agent"])
 
-    def test_5b_other_cluster_rejected_when_only_one_configured(self):
-        prd = token("gitops-reviewer")
-        self.assertEqual(initialize_status(prd), 200)
-        if VARIANT_URLS["restricted"]:
-            self.assertIn(initialize_status(prd, VARIANT_URLS["restricted"]), (401, 403))
-            self.assertEqual(initialize_status(token("smoke"), VARIANT_URLS["restricted"]), 200)
-            return
-        ctl("clusters", "agents-dev")
-        try:
-            self.assertEqual(wait_for(lambda: initialize_status(prd) in (401, 403) or None, timeout=RELOAD_TIMEOUT), True)
-            self.assertEqual(initialize_status(token("smoke")), 200)
-        finally:
-            ctl("clusters", "agents-dev", "agents-prd")
-        self.assertEqual(wait_for(lambda: initialize_status(prd) == 200 or None, timeout=RELOAD_TIMEOUT), True)
+    def test_5b_issuer_not_trusted_by_restricted_gateway(self):
+        if not VARIANT_URLS["restricted"]:
+            self.skipTest("restricted variant not deployed")
+        self.assertEqual(initialize_status(token("smoke")), 200)
+        self.assertIn(initialize_status(token("smoke"), VARIANT_URLS["restricted"]), (401, 403))
 
     def test_7_fail_closed_when_opa_down(self):
         if VARIANT_URLS["opadown"]:
