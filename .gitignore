@@ -1,0 +1,12 @@
+*.admin.conf
+*.kubeconfig
+.env
+*.token
+*.jwt
+secrets/
+__pycache__/
+.pytest_cache/
+.venv/
+testbed/jwks/
+.kubeconfig
+agentgateway/kind/files/

@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://agentgateway.dev/schema/config
+mcp:
+  port: 3000
+  prefixMode: always
+  policies:
+    jwtAuth:
+      mode: strict
+      providers:
+      - issuer: https://k8s.management.linuxdweller.com/agents-dev/agents-dev-cluster
+        audiences: [mcp-gw]
+        jwks: {file: /jwks/agents-dev.json}
+      - issuer: https://k8s.management.linuxdweller.com/agents-prd/agents-prd-cluster
+        audiences: [mcp-gw]
+        jwks: {file: /jwks/agents-prd.json}
+    extAuthz:
+      host: localhost:9191
+      failureMode: deny
+      protocol:
+        grpc: {}
+    mcpAuthorization:
+      rules:
+      - 'request.headers["x-allowed-tools"].split(",").exists(t, t == mcp.tool.target + "/" + mcp.tool.name)'
+  targets:
+  - name: k8s
+    mcp:
+      host: http://kubernetes-mcp-server.kubernetes-mcp-server.svc:8080/mcp
+  - name: grafana
+    sse:
+      host: grafana-mcp.telemetry-system.svc
+      port: 8000
+      path: /sse
+    policies:
+      backendAuth:
+        key:
+          value: {file: /secrets/grafana-token}
+          location: {header: {name: authorization, prefix: "Bearer "}}

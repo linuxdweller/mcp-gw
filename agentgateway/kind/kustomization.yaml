@@ -1,0 +1,51 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agentgateway
+resources:
+- ../ops
+patches:
+- target: {kind: HTTPRoute, name: agentgateway}
+  patch: |-
+    $patch: delete
+    apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      name: agentgateway
+- target: {kind: ServiceMonitor, name: agentgateway}
+  patch: |-
+    $patch: delete
+    apiVersion: monitoring.coreos.com/v1
+    kind: ServiceMonitor
+    metadata:
+      name: agentgateway
+- target: {kind: ExternalSecret, name: agentgateway-session-key}
+  patch: |-
+    $patch: delete
+    apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: agentgateway-session-key
+- target: {kind: Password, name: agentgateway-session-key}
+  patch: |-
+    $patch: delete
+    apiVersion: generators.external-secrets.io/v1alpha1
+    kind: Password
+    metadata:
+      name: agentgateway-session-key
+- path: deployment-patch.yaml
+- path: service-patch.yaml
+configMapGenerator:
+- name: agentgateway-config
+  behavior: replace
+  options:
+    labels:
+      mcp-gw/config: gateway
+  files:
+  - config.yaml=files/config.yaml
+secretGenerator:
+- name: upstream-credentials
+  options:
+    disableNameSuffixHash: true
+  literals:
+  - k8s-api-key=kind-k8s-api-key
+  - grafana-token=kind-grafana-token

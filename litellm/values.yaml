@@ -1,0 +1,118 @@
+image:
+  tag: v1.110.4
+
+masterkeySecretName: litellm-master-key
+masterkeySecretKey: masterkey
+
+db:
+  useExisting: true
+  deployStandalone: false
+  endpoint: litellm-postgres
+  database: litellm
+  secret:
+    name: litellm-db
+    usernameKey: username
+    passwordKey: password
+
+environmentSecrets:
+  - litellm-mcp-credentials
+
+metricsServer:
+  enabled: false
+
+serviceMonitor:
+  enabled: false
+
+serviceAccount:
+  create: true
+  name: litellm
+
+envVars:
+  PYTHONPATH: /etc/mcpgw
+  MCP_TOOL_PREFIX_SEPARATOR: _
+  MCPGW_AUDIENCE: mcp-gw
+  MCPGW_JWKS_TOKEN_FILE: /var/run/mcpgw-jwks/token
+  MCPGW_OPA_URL: http://127.0.0.1:8181/v1/data/opa/authz/result
+  MCPGW_ISSUERS: >-
+    {"https://k8s.management.linuxdweller.com/agents-dev/agents-dev-cluster":"https://k8s.management.linuxdweller.com/agents-dev/agents-dev-cluster/openid/v1/jwks",
+    "https://k8s.management.linuxdweller.com/agents-prd/agents-prd-cluster":"https://k8s.management.linuxdweller.com/agents-prd/agents-prd-cluster/openid/v1/jwks"}
+
+volumes:
+  - name: jwks-token
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: https://k8s.management.linuxdweller.com/ops-prd/ops-cluster
+            expirationSeconds: 3600
+            path: token
+  - name: mcpgw-auth
+    configMap:
+      name: litellm-mcpgw-auth
+  - name: mcpgw-opa
+    configMap:
+      name: litellm-mcpgw-opa
+  - name: mcpgw-opa-bundle
+    configMap:
+      name: litellm-mcpgw-opa-bundle
+
+volumeMounts:
+  - name: mcpgw-auth
+    mountPath: /etc/mcpgw
+    readOnly: true
+  - name: jwks-token
+    mountPath: /var/run/mcpgw-jwks
+    readOnly: true
+
+extraContainers:
+  - name: opa
+    image: openpolicyagent/opa:1.9.0
+    args:
+      - run
+      - --server
+      - --addr=127.0.0.1:8181
+      - --set=services.bundle.url=http://127.0.0.1:8080
+      - --set=bundles.bundle.service=bundle
+      - --set=bundles.bundle.resource=/bundle.tar.gz
+      - --set=bundles.bundle.polling.min_delay_seconds=2
+      - --set=bundles.bundle.polling.max_delay_seconds=5
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+  - name: opa-bundle
+    image: python:3.13-alpine
+    command: [python, -u, /bundle/server.py]
+    env:
+      - name: POLICY_DIR
+        value: /policy
+    volumeMounts:
+      - name: mcpgw-opa
+        mountPath: /policy
+        readOnly: true
+      - name: mcpgw-opa-bundle
+        mountPath: /bundle
+        readOnly: true
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+
+proxy_config:
+  mcp_servers:
+    k8s:
+      url: https://mcp-k8s.ops.linuxdweller.com/mcp
+      transport: http
+      static_headers:
+        x-api-key: os.environ/K8S_MCP_API_KEY
+    grafana:
+      url: https://mcp-grafana.ops.linuxdweller.com/sse
+      transport: sse
+      auth_type: bearer_token
+      authentication_token: os.environ/GRAFANA_MCP_TOKEN
+  litellm_settings:
+    callbacks:
+      - prometheus
+    require_auth_for_metrics_endpoint: false
+  general_settings:
+    master_key: os.environ/PROXY_MASTER_KEY
+    custom_auth: custom_auth.user_api_key_auth

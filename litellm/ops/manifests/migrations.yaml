@@ -1,0 +1,39 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: litellm-migrations
+  namespace: litellm
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      serviceAccountName: litellm
+      restartPolicy: OnFailure
+      containers:
+        - name: prisma-migrations
+          image: ghcr.io/berriai/litellm:v1.110.4
+          command: [python, litellm/proxy/prisma_migration.py]
+          workingDir: /app
+          env:
+            - name: DATABASE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: litellm-db
+                  key: username
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: litellm-db
+                  key: password
+            - name: DATABASE_HOST
+              value: litellm-postgres
+            - name: DATABASE_NAME
+              value: litellm
+            - name: DISABLE_SCHEMA_UPDATE
+              value: "false"

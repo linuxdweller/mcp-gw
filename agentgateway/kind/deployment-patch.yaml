@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentgateway
+spec:
+  template:
+    spec:
+      terminationGracePeriodSeconds: 1
+      initContainers:
+      - name: jwks-init
+        env:
+        - name: JWKS_SOURCES
+          value: agents-dev=http://jwks-stub.testbed:8080/agents-dev/agents-dev-cluster/openid/v1/jwks,agents-prd=http://jwks-stub.testbed:8080/agents-prd/agents-prd-cluster/openid/v1/jwks
+        - name: TOKEN_FILE
+          $patch: delete
+      containers:
+      - name: agentgateway
+        env:
+        - name: SESSION_KEY
+          value: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          valueFrom: null
+        readinessProbe:
+          periodSeconds: 1
+      - name: opa
+        readinessProbe:
+          periodSeconds: 1
+        env:
+        - {name: OPA_GRPC_ADDR, value: ":9191"}
+      - name: jwks-sidecar
+        env:
+        - name: JWKS_SOURCES
+          value: agents-dev=http://jwks-stub.testbed:8080/agents-dev/agents-dev-cluster/openid/v1/jwks,agents-prd=http://jwks-stub.testbed:8080/agents-prd/agents-prd-cluster/openid/v1/jwks
+        - name: TOKEN_FILE
+          $patch: delete
+        - {name: INTERVAL, value: "5"}
+      volumes:
+      - name: grafana-token
+        secret:
+          secretName: upstream-credentials
+          items:
+          - {key: grafana-token, path: grafana-token}
+          - {key: k8s-api-key, path: k8s-api-key}

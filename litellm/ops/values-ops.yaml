@@ -1,0 +1,12 @@
+environmentSecrets:
+  - litellm-mcp-credentials
+  - litellm-salt
+migrationJob:
+  enabled: false
+serviceAccount:
+  create: false
+  name: litellm
+envVars:
+  DISABLE_SCHEMA_UPDATE: "true"
+podAnnotations:
+  mcpgw/auth-hash: "a17c62ca357a2c56"

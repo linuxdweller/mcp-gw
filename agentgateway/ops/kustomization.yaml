@@ -1,0 +1,32 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: telemetry-system
+labels:
+- pairs:
+    app.kubernetes.io/name: agentgateway
+    app.kubernetes.io/part-of: mcp-gw
+resources:
+- serviceaccount.yaml
+- session-key.yaml
+- deployment.yaml
+- service.yaml
+- httproute.yaml
+- servicemonitor.yaml
+configMapGenerator:
+- name: agentgateway-config
+  options:
+    labels:
+      mcp-gw/config: gateway
+  files:
+  - config.yaml=files/config.yaml
+- name: agentgateway-policy
+  options:
+    labels:
+      mcp-gw/config: policy
+  files:
+  - files/authz.rego
+  - files/packages.yaml
+- name: agentgateway-scripts
+  files:
+  - files/sidecar.py
+  - files/server.py

@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://agentgateway.dev/schema/config
+mcp:
+  port: 3000
+  prefixMode: always
+  policies:
+    jwtAuth:
+      mode: strict
+      providers:
+${JWT_PROVIDERS}
+    extAuthz:
+      host: localhost:9191
+      failureMode: deny
+      protocol:
+        grpc: {}
+    mcpAuthorization:
+      rules:
+      - 'request.headers["x-allowed-tools"].split(",").exists(t, t == mcp.tool.target + "/" + mcp.tool.name)'
+  targets:
+  - name: k8s
+    mcp:
+      host: ${K8S_MCP_URL}
+${K8S_POLICIES}
+  - name: grafana
+    sse:
+      host: ${GRAFANA_SSE_HOST}
+      port: ${GRAFANA_SSE_PORT}
+      path: ${GRAFANA_SSE_PATH}
+    policies:
+      backendAuth:
+        key:
+          value: {file: /secrets/grafana-token}
+          location: {header: {name: authorization, prefix: "Bearer "}}

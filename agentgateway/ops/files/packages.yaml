@@ -1,0 +1,77 @@
+packages:
+  k8s-read:
+    tools:
+    - k8s/api_resources_list
+    - k8s/configuration_contexts_list
+    - k8s/events_list
+    - k8s/namespaces_list
+    - k8s/nodes_log
+    - k8s/nodes_stats_summary
+    - k8s/nodes_top
+    - k8s/pods_get
+    - k8s/pods_list
+    - k8s/pods_list_in_namespace
+    - k8s/pods_log
+    - k8s/pods_top
+    - k8s/resources_get
+    - k8s/resources_list
+  grafana-read:
+    tools:
+    - grafana/check_datasources_health
+    - grafana/describe_sql_table
+    - grafana/get_datasource
+    - grafana/list_datasources
+    - grafana/list_prometheus_label_names
+    - grafana/list_prometheus_label_values
+    - grafana/list_prometheus_metric_metadata
+    - grafana/list_prometheus_metric_names
+    - grafana/list_sql_databases
+    - grafana/list_sql_tables
+    - grafana/query_prometheus
+    - grafana/query_prometheus_histogram
+    - grafana/search_dashboards
+    - grafana/search_folders
+  grafana-sql:
+    includes:
+    - grafana-read
+    tools:
+    - grafana/query_sql
+  k8s-admin:
+    includes:
+    - k8s-read
+    tools:
+    - k8s/pods_delete
+  observer:
+    includes:
+    - k8s-read
+    - grafana-read
+
+bindings:
+- name: smoke-dev
+  match:
+    cluster: agents-dev
+    namespace: evals
+    agent: smoke
+  packages:
+  - observer
+- name: eval-agent-dev
+  match:
+    cluster: agents-dev
+    namespace: evals
+    agent: eval-agent
+  packages:
+  - k8s-read
+- name: gitops-reviewer-prd
+  match:
+    cluster: agents-prd
+    namespace: reviewers
+    agent: gitops-reviewer
+  packages:
+  - grafana-read
+- name: cluster-admin-dev
+  match:
+    cluster: agents-dev
+    namespace: cluster-admin
+    agent: cluster-admin
+  packages:
+  - k8s-admin

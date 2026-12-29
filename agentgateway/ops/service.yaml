@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentgateway
+  labels:
+    app.kubernetes.io/component: gateway
+spec:
+  selector:
+    app.kubernetes.io/name: agentgateway
+  ports:
+  - {name: mcp, port: 3000, targetPort: mcp}
+  - {name: metrics, port: 15020, targetPort: metrics}

@@ -1,0 +1,380 @@
+apiVersion: v1
+data:
+  custom_auth.py: |
+    import asyncio
+    import json
+    import os
+
+    import httpx
+    import jwt
+    from jwt import PyJWKClient
+
+    from litellm.proxy._types import LiteLLM_ObjectPermissionTable, UserAPIKeyAuth
+
+    ISSUERS = json.loads(os.environ.get("MCPGW_ISSUERS", "{}"))
+    AUDIENCE = os.environ.get("MCPGW_AUDIENCE", "mcp-gw")
+    OPA_URL = os.environ.get("MCPGW_OPA_URL", "http://127.0.0.1:8181/v1/data/opa/authz/result")
+    JWKS_TOKEN_FILE = os.environ.get("MCPGW_JWKS_TOKEN_FILE", "")
+    JWKS_LIFESPAN = int(os.environ.get("MCPGW_JWKS_LIFESPAN", "300"))
+    JWKS_TIMEOUT = int(os.environ.get("MCPGW_JWKS_TIMEOUT", "5"))
+    OPA_TIMEOUT = float(os.environ.get("MCPGW_OPA_TIMEOUT", "3"))
+
+    _clients = {}
+
+
+    def _jwks_headers():
+        if not JWKS_TOKEN_FILE:
+            return {}
+        with open(JWKS_TOKEN_FILE) as f:
+            return {"Authorization": "Bearer " + f.read().strip()}
+
+
+    class _Client(PyJWKClient):
+        _last = None
+
+        def fetch_data(self):
+            self.headers = _jwks_headers()
+            try:
+                self._last = super().fetch_data()
+            except Exception:
+                if self._last is None:
+                    raise
+            return self._last
+
+
+    def _client(issuer):
+        if issuer not in _clients:
+            _clients[issuer] = _Client(
+                ISSUERS[issuer], lifespan=JWKS_LIFESPAN, timeout=JWKS_TIMEOUT
+            )
+        return _clients[issuer]
+
+
+    def _verify(token):
+        issuer = jwt.decode(token, options={"verify_signature": False}).get("iss")
+        if issuer not in ISSUERS:
+            raise ValueError("untrusted issuer")
+        key = _client(issuer).get_signing_key_from_jwt(token).key
+        return jwt.decode(
+            token,
+            key,
+            algorithms=["RS256"],
+            audience=AUDIENCE,
+            issuer=issuer,
+            options={"require": ["exp", "iss", "sub", "aud"]},
+        )
+
+
+    async def _allowed_tools(claims):
+        body = {
+            "input": {
+                "attributes": {
+                    "metadataContext": {
+                        "filterMetadata": {"envoy.filters.http.jwt_authn": {"jwt_payload": claims}}
+                    }
+                }
+            }
+        }
+        async with httpx.AsyncClient(timeout=OPA_TIMEOUT) as c:
+            r = await c.post(OPA_URL, json=body)
+        r.raise_for_status()
+        result = r.json().get("result")
+        if not result or not result.get("allowed"):
+            raise ValueError("no tool packages for this identity")
+        csv = result["headers"].get("x-allowed-tools", "")
+        perms = {}
+        for entry in filter(None, csv.split(",")):
+            server, _, tool = entry.partition("/")
+            perms.setdefault(server, []).append(tool)
+        if not perms:
+            raise ValueError("no tools for this identity")
+        return result["headers"].get("x-tool-packages", ""), perms
+
+
+    async def user_api_key_auth(request, api_key):
+        token = api_key[7:] if api_key.lower().startswith("bearer ") else api_key
+        try:
+            claims = await asyncio.to_thread(_verify, token)
+            packages, perms = await _allowed_tools(claims)
+        except Exception as e:
+            raise Exception("unauthorized") from e
+        sa = claims.get("kubernetes.io", {}).get("serviceaccount", {}).get("name", "")
+        ns = claims.get("kubernetes.io", {}).get("namespace", "")
+        cluster = claims["iss"].rstrip("/").split("/")[-2]
+        agent = sa.removeprefix("agent-")
+        ident = f"{agent}@{cluster}"
+        return UserAPIKeyAuth(
+            api_key=ident,
+            user_id=ident,
+            metadata={"cluster": cluster, "namespace": ns, "agent": agent, "packages": packages},
+            object_permission=LiteLLM_ObjectPermissionTable(
+                object_permission_id="op-" + ident,
+                mcp_servers=sorted(perms),
+                mcp_tool_permissions=perms,
+            ),
+        )
+kind: ConfigMap
+metadata:
+  name: litellm-mcpgw-auth
+  namespace: litellm
+---
+apiVersion: v1
+data:
+  authz.rego: |
+    # METADATA
+    # title: MCP gateway tool authorization
+    # description: >-
+    #   Maps the claims of a verified ServiceAccount token to the tool packages
+    #   it is bound to, resolves package includes, and returns the allowed tools.
+    package opa.authz
+
+    # METADATA
+    # title: JWT claims
+    # description: Payload of the token verified by the Envoy jwt_authn filter.
+    claims := input.attributes.metadataContext.filterMetadata["envoy.filters.http.jwt_authn"].jwt_payload
+
+    # METADATA
+    # title: Caller identity
+    # description: Cluster, namespace, agent and ServiceAccount derived from the token claims.
+    identity := {
+        "cluster": cluster,
+        "namespace": object.get(claims, ["kubernetes.io", "namespace"], ""),
+        "agent": agent,
+        "serviceaccount": sa,
+        "sub": object.get(claims, "sub", ""),
+        "iss": object.get(claims, "iss", ""),
+    } if {
+        sa := object.get(claims, ["kubernetes.io", "serviceaccount", "name"], "")
+        agent := trim_prefix(sa, "agent-")
+        cluster := _cluster(object.get(claims, "iss", ""))
+    }
+
+    _cluster(iss) := c if {
+        parts := split(trim_suffix(iss, "/"), "/")
+        count(parts) >= 2
+        c := parts[count(parts) - 2]
+    } else := ""
+
+    _matches(m) if {
+        every k, v in m {
+            _one_of(identity[k], v)
+        }
+    }
+
+    _one_of(actual, expected) if {
+        is_array(expected)
+        actual in expected
+    }
+
+    _one_of(actual, expected) if {
+        is_string(expected)
+        actual == expected
+    }
+
+    # METADATA
+    # title: Matched bindings
+    # description: Bindings whose non-empty match selectors all hold for the caller identity.
+    matched_bindings contains b if {
+        some b in data.bindings
+        count(b.match) > 0
+        _matches(b.match)
+    }
+
+    # METADATA
+    # title: Granted packages
+    # description: Packages named directly by the matched bindings.
+    granted_packages contains p if {
+        some b in matched_bindings
+        some p in b.packages
+    }
+
+    # METADATA
+    # title: Package graph
+    # description: Include edges between packages, as input to graph.reachable.
+    package_graph[name] := object.get(pkg, "includes", []) if {
+        some name, pkg in data.packages
+    }
+
+    # METADATA
+    # title: Resolved packages
+    # description: Granted packages plus everything they include transitively, limited to defined packages.
+    resolved_packages := {p |
+        some p in graph.reachable(package_graph, granted_packages)
+        p in object.keys(data.packages)
+    }
+
+    # METADATA
+    # title: Allowed tools
+    # description: Tools exposed by the resolved packages.
+    allowed_tools := {t |
+        some p in resolved_packages
+        some t in object.get(data.packages[p], "tools", [])
+    }
+
+    # METADATA
+    # title: Authorization result
+    # description: Allowed with the resolved package and tool headers, or a 403 when the caller has no packages.
+    # scope: document
+    default result := {"allowed": false, "http_status": 403, "body": "no tool packages for this identity"}
+
+    result := {
+        "allowed": true,
+        "headers": {
+            "x-tool-packages": concat(",", sort(resolved_packages)),
+            "x-allowed-tools": concat(",", sort(allowed_tools)),
+        },
+    } if {
+        count(resolved_packages) > 0
+    }
+  packages.yaml: |
+    packages:
+      k8s-read:
+        tools:
+        - k8s/api_resources_list
+        - k8s/configuration_contexts_list
+        - k8s/events_list
+        - k8s/namespaces_list
+        - k8s/nodes_log
+        - k8s/nodes_stats_summary
+        - k8s/nodes_top
+        - k8s/pods_get
+        - k8s/pods_list
+        - k8s/pods_list_in_namespace
+        - k8s/pods_log
+        - k8s/pods_top
+        - k8s/resources_get
+        - k8s/resources_list
+      grafana-read:
+        tools:
+        - grafana/check_datasources_health
+        - grafana/describe_sql_table
+        - grafana/get_datasource
+        - grafana/list_datasources
+        - grafana/list_prometheus_label_names
+        - grafana/list_prometheus_label_values
+        - grafana/list_prometheus_metric_metadata
+        - grafana/list_prometheus_metric_names
+        - grafana/list_sql_databases
+        - grafana/list_sql_tables
+        - grafana/query_prometheus
+        - grafana/query_prometheus_histogram
+        - grafana/search_dashboards
+        - grafana/search_folders
+      grafana-sql:
+        includes:
+        - grafana-read
+        tools:
+        - grafana/query_sql
+      k8s-admin:
+        includes:
+        - k8s-read
+        tools:
+        - k8s/pods_delete
+      observer:
+        includes:
+        - k8s-read
+        - grafana-read
+
+    bindings:
+    - name: smoke-dev
+      match:
+        cluster: agents-dev
+        namespace: evals
+        agent: smoke
+      packages:
+      - observer
+    - name: eval-agent-dev
+      match:
+        cluster: agents-dev
+        namespace: evals
+        agent: eval-agent
+      packages:
+      - k8s-read
+    - name: gitops-reviewer-prd
+      match:
+        cluster: agents-prd
+        namespace: reviewers
+        agent: gitops-reviewer
+      packages:
+      - grafana-read
+    - name: cluster-admin-dev
+      match:
+        cluster: agents-dev
+        namespace: cluster-admin
+        agent: cluster-admin
+      packages:
+      - k8s-admin
+kind: ConfigMap
+metadata:
+  name: litellm-mcpgw-opa
+  namespace: litellm
+---
+apiVersion: v1
+data:
+  server.py: |
+    import hashlib
+    import io
+    import os
+    import tarfile
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    SRC = os.environ.get("POLICY_DIR", "/policy")
+    PORT = int(os.environ.get("PORT", "8080"))
+
+    DATA_NAMES = {"packages.yaml": "data.yaml"}
+
+
+    def build():
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for name in sorted(os.listdir(SRC)):
+                path = os.path.join(SRC, name)
+                if name.startswith("..") or name.endswith("_test.rego") or not os.path.isfile(path):
+                    continue
+                if not (name.endswith(".rego") or name in DATA_NAMES):
+                    continue
+                with open(path, "rb") as f:
+                    content = f.read()
+                info = tarfile.TarInfo(DATA_NAMES.get(name, name))
+                info.size = len(content)
+                info.mtime = 0
+                tar.addfile(info, io.BytesIO(content))
+        return buf.getvalue()
+
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path == "/healthz":
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path != "/bundle.tar.gz":
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = build()
+            etag = '"%s"' % hashlib.sha256(body).hexdigest()
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("ETag", etag)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+
+    if __name__ == "__main__":
+        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+kind: ConfigMap
+metadata:
+  name: litellm-mcpgw-opa-bundle
+  namespace: litellm

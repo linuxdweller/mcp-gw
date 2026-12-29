@@ -1,0 +1,14 @@
+stages:
+  - lint
+
+opa-fmt:
+  stage: lint
+  image:
+    name: openpolicyagent/opa:1.23.3-debug
+    entrypoint: [""]
+  script:
+    - opa fmt --diff --fail opa/
+  rules:
+    - changes:
+        - opa/**/*.rego
+        - .gitlab-ci.yml

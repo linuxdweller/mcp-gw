@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-postgres
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: litellm-postgres}}
+  template:
+    metadata: {labels: {app: litellm-postgres}}
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:16-alpine
+        imagePullPolicy: IfNotPresent
+        env:
+        - {name: POSTGRES_DB, value: litellm}
+        - {name: POSTGRES_USER, value: litellm}
+        - {name: POSTGRES_PASSWORD, value: litellm}
+        ports: [{containerPort: 5432}]
+        readinessProbe:
+          exec: {command: [pg_isready, -U, litellm]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: litellm-postgres}
+spec:
+  selector: {app: litellm-postgres}
+  ports: [{port: 5432}]

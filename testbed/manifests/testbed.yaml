@@ -1,0 +1,102 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: testbed
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-k8s
+  namespace: testbed
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: mock-k8s}}
+  template:
+    metadata: {labels: {app: mock-k8s}}
+    spec:
+      containers:
+      - name: mock
+        image: python:3.13-alpine
+        imagePullPolicy: IfNotPresent
+        command: [python, -u, /app/mock_mcp.py]
+        env:
+        - {name: MODE, value: k8s}
+        - {name: PORT, value: "8080"}
+        - {name: CREDENTIAL, value: kind-k8s-api-key}
+        - {name: ALLOWED_HOSTS, value: "mock-k8s.testbed,mock-k8s.testbed:8080"}
+        ports: [{containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+        volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: mock-mcp}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: mock-k8s, namespace: testbed}
+spec:
+  selector: {app: mock-k8s}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-grafana
+  namespace: testbed
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: mock-grafana}}
+  template:
+    metadata: {labels: {app: mock-grafana}}
+    spec:
+      containers:
+      - name: mock
+        image: python:3.13-alpine
+        imagePullPolicy: IfNotPresent
+        command: [python, -u, /app/mock_mcp.py]
+        env:
+        - {name: MODE, value: grafana}
+        - {name: PORT, value: "8080"}
+        - {name: CREDENTIAL, value: kind-grafana-token}
+        - {name: ALLOWED_HOSTS, value: "mock-grafana.testbed,mock-grafana.testbed:8080"}
+        ports: [{containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+        volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: mock-mcp}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: mock-grafana, namespace: testbed}
+spec:
+  selector: {app: mock-grafana}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jwks-stub
+  namespace: testbed
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: jwks-stub}}
+  template:
+    metadata: {labels: {app: jwks-stub}}
+    spec:
+      containers:
+      - name: stub
+        image: python:3.13-alpine
+        imagePullPolicy: IfNotPresent
+        command: [python, -u, /app/server.py]
+        ports: [{containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+        volumeMounts:
+        - {name: jwks, mountPath: /jwks}
+        - {name: app, mountPath: /app}
+      volumes:
+      - {name: jwks, configMap: {name: jwks}}
+      - {name: app, configMap: {name: jwks-stub}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: jwks-stub, namespace: testbed}
+spec:
+  selector: {app: jwks-stub}
+  ports: [{port: 8080}]
