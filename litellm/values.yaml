@@ -42,9 +42,11 @@ volumes:
   - name: mcpgw-opa
     configMap:
       name: litellm-mcpgw-opa
-  - name: mcpgw-opa-bundle
-    configMap:
-      name: litellm-mcpgw-opa-bundle
+      items:
+        - key: authz.rego
+          path: authz.rego
+        - key: packages.yaml
+          path: data.yaml
 
 volumeMounts:
   - name: mcpgw-auth
@@ -57,33 +59,18 @@ extraContainers:
     args:
       - run
       - --server
+      - --watch
       - --addr=127.0.0.1:8181
-      - --set=services.bundle.url=http://127.0.0.1:8080
-      - --set=bundles.bundle.service=bundle
-      - --set=bundles.bundle.resource=/bundle.tar.gz
-      - --set=bundles.bundle.polling.min_delay_seconds=2
-      - --set=bundles.bundle.polling.max_delay_seconds=5
-    resources:
-      requests:
-        cpu: 20m
-        memory: 64Mi
-  - name: opa-bundle
-    image: python:3.13-alpine
-    command: [python, -u, /bundle/server.py]
-    env:
-      - name: POLICY_DIR
-        value: /policy
+      - /policy/authz.rego
+      - /policy/data.yaml
     volumeMounts:
       - name: mcpgw-opa
         mountPath: /policy
         readOnly: true
-      - name: mcpgw-opa-bundle
-        mountPath: /bundle
-        readOnly: true
     resources:
       requests:
-        cpu: 10m
-        memory: 32Mi
+        cpu: 20m
+        memory: 64Mi
 
 proxy_config:
   mcp_servers:

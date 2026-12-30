@@ -10,13 +10,11 @@ render() {
   kubectl create configmap litellm-mcpgw-auth -n "$1" --from-file=custom_auth.py="$here/custom_auth.py" --dry-run=client -o yaml
   echo ---
   kubectl create configmap litellm-mcpgw-opa -n "$1" --from-file=authz.rego="$rego/authz.rego" --from-file=packages.yaml="$here/../opa/packages.yaml" --dry-run=client -o yaml
-  echo ---
-  kubectl create configmap litellm-mcpgw-opa-bundle -n "$1" --from-file=server.py="$here/opa-bundle/server.py" --dry-run=client -o yaml
 }
 
 values_ops() {
   local sum
-  sum=$(cat "$here/custom_auth.py" "$here/opa-bundle/server.py" | sha256sum | cut -c1-16)
+  sum=$(sha256sum < "$here/custom_auth.py" | cut -c1-16)
   cat <<YAML
 environmentSecrets:
   - litellm-mcp-credentials

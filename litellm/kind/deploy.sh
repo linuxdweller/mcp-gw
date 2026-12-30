@@ -24,7 +24,7 @@ $k -n litellm create secret generic litellm-mcp-credentials \
 $k -n litellm apply -f "$here/kind/postgres.yaml"
 $k -n litellm rollout status deploy/litellm-postgres --timeout=180s
 
-sum=$(cat "$here/values.yaml" "$here/values-kind.yaml" "$here/custom_auth.py" "$here/opa-bundle/server.py" "$root/opa/authz.rego" "$root/opa/packages.yaml" | sha256sum | cut -c1-16)-$chart_version
+sum=$(cat "$here/values.yaml" "$here/values-kind.yaml" "$here/custom_auth.py" "$root/opa/authz.rego" "$root/opa/packages.yaml" | sha256sum | cut -c1-16)-$chart_version
 have=$($k get ns litellm -o jsonpath='{.metadata.annotations.mcpgw/deploy-hash}' 2>/dev/null || true)
 if [ "$have" != "$sum" ] || ! $k -n litellm rollout status deploy/litellm --timeout=5s >/dev/null 2>&1; then
   $k -n litellm delete job litellm-migrations --ignore-not-found >/dev/null

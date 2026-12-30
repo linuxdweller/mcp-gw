@@ -36,7 +36,7 @@ sequenceDiagram
 
 ## Policy model (shared)
 
-Source of truth is `opa/authz.rego` and `opa/packages.yaml`. Both proxies ship copies of it to an OPA sidecar. agentgateway mounts it as a directory that OPA loads from disk; LiteLLM serves it to OPA as a bundle.
+Source of truth is `opa/authz.rego` and `opa/packages.yaml`. Both proxies ship copies of it to an OPA sidecar. agentgateway mounts it as a directory that OPA loads from disk; LiteLLM does the same.
 
 ```mermaid
 flowchart LR
@@ -174,14 +174,12 @@ flowchart TB
         subgraph pod["Pod litellm (Helm chart)"]
             direction TB
             llm["litellm v1.110.4<br/>MCP aggregator :4000<br/>custom_auth.user_api_key_auth<br/>PYTHONPATH=/etc/mcpgw"]
-            opa["extra container opa 1.9.0<br/>API 127.0.0.1:8181<br/>bundle poll 2-5s"]
-            bundle["extra container opa-bundle<br/>server.py :8080"]
+            opa["extra container opa 1.9.0<br/>API 127.0.0.1:8181<br/>--watch on /policy"]
         end
 
         subgraph cms["ConfigMaps (render-configmaps.sh --ops)"]
             cmauth[/"litellm-mcpgw-auth<br/>custom_auth.py"/]
             cmopa[/"litellm-mcpgw-opa<br/>authz.rego (tabs expanded), packages.yaml"/]
-            cmb[/"litellm-mcpgw-opa-bundle<br/>server.py"/]
         end
 
         subgraph pg["Postgres"]
@@ -211,11 +209,9 @@ flowchart TB
     pod -.runs as.-> sa
 
     cmauth --> llm
-    cmopa --> bundle
-    cmb --> bundle
+    cmopa --> opa
 
     llm -->|"POST /v1/data/opa/authz/result"| opa
-    opa -->|poll| bundle
 
     gen --> s1
     gen --> s2
@@ -262,7 +258,7 @@ Other details:
 
 - `MCP_TOOL_PREFIX_SEPARATOR: _`, so LiteLLM exposes tools as `k8s_<tool>`, not `k8s/<tool>`.
 - `migrationJob.enabled: false` in the chart; migrations run from the Sync-hook Job and the proxy runs with `DISABLE_SCHEMA_UPDATE=true`.
-- `podAnnotations.mcpgw/auth-hash` is a hash of `custom_auth.py` and `opa-bundle/server.py`, so a change rolls the pod. `render-configmaps.sh --check` runs in CI to catch drift.
+- `podAnnotations.mcpgw/auth-hash` is a hash of `custom_auth.py`, so a change rolls the pod. `render-configmaps.sh --check` runs in CI to catch drift.
 - Prometheus callback is enabled; the chart's own metrics server and ServiceMonitor are off in favour of `litellm/ops/manifests/servicemonitor.yaml`.
 
 ## Side by side
@@ -280,9 +276,7 @@ flowchart LR
         direction TB
         l1["litellm<br/>(proxy + custom_auth.py<br/>JWT verify in-process)"]
         l2["opa (REST)"]
-        l3["opa-bundle"]
         l1 -- HTTP --> l2
-        l2 -- bundle --> l3
     end
 
     pol[("opa/authz.rego<br/>opa/packages.yaml")]
@@ -296,7 +290,7 @@ flowchart LR
 Differences worth noting:
 
 - JWKS: agentgateway fetches the JWKS URL itself, LiteLLM fetches it in-process through `PyJWKClient`.
-- Policy delivery: agentgateway mounts the policy ConfigMap into the OPA container, which loads the files from disk and watches them; LiteLLM runs an `opa-bundle` container that serves the policy to OPA over HTTP.
+- Policy delivery: agentgateway mounts the policy ConfigMap into the OPA container, which loads the files from disk and watches them; LiteLLM does the same with its own ConfigMap.
 - OPA image: agentgateway uses the `-envoy` build for the gRPC ext_authz plugin, LiteLLM uses the plain image and REST.
 - Upstream routing: agentgateway reaches the MCP servers by in-cluster service DNS, LiteLLM by the public `*.ops.linuxdweller.com` hostnames.
 - Upstream credentials: agentgateway mounts the Grafana token directly from a Secret in its own namespace; LiteLLM copies it with an External Secrets `SecretStore` and cross-namespace Role.
@@ -318,7 +312,7 @@ agentgateway/
   kind/                              local patches
 litellm/
   values.yaml, ops/values-ops.yaml   Helm values (base, ops overrides)
-  custom_auth.py, opa-bundle/        in-pod auth hook and bundle server
+  custom_auth.py                     in-pod auth hook
   ops/manifests/                     ConfigMaps, secrets, Postgres, migrations Job, HTTPRoute, ServiceMonitor, ESO access
   render-configmaps.sh               generates ConfigMaps and values-ops.yaml
   kind/                              local testbed
